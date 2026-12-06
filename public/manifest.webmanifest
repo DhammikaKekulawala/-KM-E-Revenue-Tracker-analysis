@@ -1,0 +1,12 @@
+{
+  "name": "Revenue Tracker",
+  "short_name": "Revenue",
+  "description": "Daily KM and E-meter costs and net revenue.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#eef2f1",
+  "theme_color": "#142722",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

@@ -1,99 +1,74 @@
 # Revenue Tracker
 
-A personal data-entry web app that tracks daily KM-meter and E-meter readings,
-calculates running costs, and shows your net revenue day by day — with an Excel
-export over any date range.
+A personal web app that tracks daily KM-meter and E-meter readings, calculates running
+costs, and shows net revenue day by day — with reports and an Excel export.
 
-**Stack:** React (Vite) + Supabase (free managed Postgres, with auth and Row Level
-Security). No separate backend — the React app talks to Supabase directly. Hosts
-free as a static site.
+**Stack:** React 18 + Vite (hosted free on **Vercel**) · **Google Sheet** as the database,
+reached through a **Google Apps Script** web app · **Sign in with Google**.
+
+➡ **Setting it up? Follow [SETUP-GUIDE.md](SETUP-GUIDE.md) step by step.**
 
 ## What it calculates
 
 - Distance = KM end − KM start
 - Battery expense = Distance × KM rate
-- Electric unit = E end − E start
-- Electrical expense = Electric unit × E rate
+- **E-meter: several readings per day, each with its own E rate**
+  - Reading cost = (E end − E start) × E rate
+  - Electrical expense = sum of all reading costs for the day
+  - e.g. 120→130 @ 100 = 1000, 130→140 @ 120 = 1200, 140→150 @ 90 = 900 → **3100**
 - Full expense = Battery expense + Electrical expense
 - **Total revenue = Total earning − Full expense**
 
-The two rates (KM rate, E rate) are your master data, set once on the **Rates** screen.
+The KM rate is set on the **Rates** screen. Each day stores the KM rate it was first saved
+with, so changing the rate later never changes past days.
 
----
+## Project layout
 
-## Setup (about 10 minutes)
+```
+apps-script/
+  Code.gs              backend: auth check, read/write the Sheet (paste into Apps Script)
+  appsscript.json      Apps Script manifest (time zone, permissions)
+src/
+  config.js            VITE_API_URL, VITE_GOOGLE_CLIENT_ID
+  lib/api.js           calls the Apps Script web app
+  lib/auth.js          Sign in with Google (Google Identity Services)
+  lib/calc.js          all formulas (pure functions)
+  lib/dates.js         local-time date helpers
+  lib/exportExcel.js   .xlsx export (sheet 1: days, sheet 2: E readings)
+  components/          SignIn, Entry, Report, Rates, Toast, Field, Icons
+public/                icon + web manifest (add to home screen)
+legacy-supabase/       old Supabase schema/migration + export queries for moving data
+```
 
-### 1. Create a free Supabase project
+## Google Sheet tabs
 
-1. Go to https://supabase.com, sign in, and create a new project (free tier).
-2. Wait for it to finish provisioning.
+| Tab | Columns |
+|---|---|
+| Settings | key, value, updated_at |
+| Entries | id, entry_date, km_start, km_end, km_rate, total_earning, created_at, updated_at |
+| EReadings | id, entry_id, seq, e_start, e_end, e_rate |
 
-### 2. Create the database tables
+## Security model
 
-1. In the Supabase dashboard open **SQL Editor → New query**.
-2. Paste the contents of `schema.sql` from this project and click **Run**.
+- The Apps Script web app is reachable by anyone (needed for Vercel), but **every request
+  must carry a Google ID token**. The script verifies it with Google, checks it was issued
+  for your Client ID, and only accepts emails in `CONFIG.ALLOWED_EMAILS`.
+- The Sheet is private to your Google account; the script runs as you.
+- Nothing secret is in the frontend: the Client ID and the `/exec` URL are public identifiers.
 
-This creates the `settings` and `entries` tables and turns on Row Level Security,
-so each account can only ever see its own data.
-
-### 3. (Optional) Make sign-up instant for personal use
-
-By default Supabase emails a confirmation link on sign-up. For a single-user
-personal app you can skip that:
-
-- **Authentication → Providers → Email → turn off "Confirm email"**, or
-- create your user directly under **Authentication → Users → Add user**.
-
-### 4. Add your Supabase keys
-
-1. In Supabase: **Project Settings → API**. Copy the **Project URL** and the
-   **anon public** key.
-2. In this project, copy `.env.example` to `.env` and paste them in:
-
-   ```
-   VITE_SUPABASE_URL=https://your-project-ref.supabase.co
-   VITE_SUPABASE_ANON_KEY=your-anon-public-key
-   ```
-
-   The anon key is safe to expose in the browser — Row Level Security is what
-   protects your data.
-
-### 5. Run it locally
+## Commands
 
 ```bash
 npm install
-npm run dev
+npm run dev       # http://localhost:5173
+npm run build     # production build -> dist/
 ```
 
-Open the URL it prints (usually http://localhost:5173). Sign up / sign in, set your
-rates, then start entering days.
+## Features
 
----
-
-## Deploy free (Cloudflare Pages)
-
-1. Push this project to a GitHub repo.
-2. In Cloudflare Pages: **Create project → connect the repo**.
-3. Build settings:
-   - Build command: `npm run build`
-   - Output directory: `dist`
-4. Add the two environment variables (`VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`)
-   in the Pages project settings.
-5. Deploy.
-
-Vercel and Netlify work the same way (same build command and output directory).
-
----
-
-## Good to know
-
-- **Free tier pause:** a Supabase free project pauses after ~7 days with no
-  requests. Since you'll open this most days it rarely happens; if it does, one
-  click in the dashboard resumes it. A scheduled ping (free cron / GitHub Actions)
-  every few days avoids it entirely.
-- **Rates and history:** expenses are calculated using your *current* rates. If you
-  change a rate, past reports recalculate with the new value. If you'd rather freeze
-  each day's expense at the rate in effect that day, store `km_rate`/`e_rate` on each
-  entry row at save time and calculate from those — easy to add later.
-- **One entry per day:** saving the same date again updates that day rather than
-  creating a duplicate.
+- Daily entry: ◀ ▶ day navigation, prefill from the previous day, multiple E readings with
+  per-reading rate and live cost, inline validation, unsaved-changes warning, Ctrl+S to save,
+  delete a day
+- Report: quick ranges (this/last month, 7/30 days, year), auto-refresh, summary cards,
+  expandable days with E-reading detail, jump to a day, Excel export
+- Mobile layout with bottom tabs, light/dark theme, add-to-home-screen

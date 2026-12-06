@@ -1,87 +1,197 @@
-import { useEffect, useState } from 'react'
-import { supabase } from './supabaseClient'
-import Login from './components/Login'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, configureApi, isAuthError } from './lib/api'
+import { clearToken, googleSignOut, loadStoredSession, sessionFromToken, storeToken } from './lib/auth'
+import { plain } from './lib/calc'
+import { useToast } from './components/Toast'
+import SignIn from './components/SignIn'
 import Entry from './components/Entry'
 import Report from './components/Report'
 import Rates from './components/Rates'
+import { IconBolt, IconEntry, IconLogout, IconRates, IconReport } from './components/Icons'
+
+const VIEWS = [
+  { id: 'entry', label: 'Daily entry', short: 'Entry', Icon: IconEntry },
+  { id: 'report', label: 'Report', short: 'Report', Icon: IconReport },
+  { id: 'rates', label: 'Rates', short: 'Rates', Icon: IconRates },
+]
+
+const readView = () => {
+  try {
+    const v = localStorage.getItem('rt_view')
+    return VIEWS.some((x) => x.id === v) ? v : 'entry'
+  } catch {
+    return 'entry'
+  }
+}
 
 export default function App() {
-  const [session, setSession] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [view, setView] = useState('entry') // 'entry' | 'report' | 'rates'
-  const [rates, setRates] = useState({ km_rate: 0, e_rate: 0 })
+  const toast = useToast()
+  const [session, setSession] = useState(loadStoredSession)
+  const [reauth, setReauth] = useState(false)
+  const [authMsg, setAuthMsg] = useState('')
+  const [view, setViewState] = useState(readView)
+  const [openDate, setOpenDate] = useState(null)
+  const [settings, setSettings] = useState(null)
 
-  // Track auth session
-  useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session)
-      setLoading(false)
-    })
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s))
-    return () => sub.subscription.unsubscribe()
+  const sessionRef = useRef(session)
+  sessionRef.current = session
+
+  const signOut = useCallback((message = '') => {
+    clearToken()
+    googleSignOut()
+    setSession(null)
+    setSettings(null)
+    setReauth(false)
+    setAuthMsg(message)
   }, [])
 
-  // Load the user's rates once signed in
-  const loadRates = async () => {
-    const { data } = await supabase.from('settings').select('km_rate, e_rate').maybeSingle()
-    if (data) setRates(data)
-  }
+  // Configure the API client during render so children's first effects
+  // (which run before this component's effects) already have a token getter.
+  configureApi({
+    getToken: () => {
+      const s = sessionRef.current
+      return s && s.exp > Date.now() + 30_000 ? s.token : null
+    },
+    onAuthError: (err) => (err.code === 'FORBIDDEN' ? signOut(err.message) : setReauth(true)),
+  })
+
+  const handleCredential = useCallback((credential) => {
+    const s = sessionFromToken(credential)
+    if (!s) {
+      setAuthMsg('Google returned an expired sign-in. Please try again.')
+      return
+    }
+    storeToken(credential)
+    setSession(s)
+    setReauth(false)
+    setAuthMsg('')
+  }, [])
+
+  // Load KM rate once signed in (and retry after re-authentication if it failed)
   useEffect(() => {
-    if (session) loadRates()
-  }, [session])
+    if (!session || settings) return
+    api('getSettings')
+      .then(setSettings)
+      .catch((e) => !isAuthError(e) && toast.error(e.message))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.token])
 
-  if (loading) return <div className="center muted">Loading…</div>
-  if (!session) return <Login />
+  const setView = (v) => {
+    setViewState(v)
+    setOpenDate(null)
+    try {
+      localStorage.setItem('rt_view', v)
+    } catch {
+      /* ignore */
+    }
+  }
 
-  const ratesMissing = !rates.km_rate && !rates.e_rate
+  const openDay = (date) => {
+    setOpenDate(date)
+    setViewState('entry')
+  }
+
+  if (!session) return <SignIn onCredential={handleCredential} message={authMsg} />
+
+  const kmRate = settings?.km_rate ?? 0
+  const rateMissing = settings !== null && !settings.km_rate
+  const { user } = session
+  const avatar = user.picture ? (
+    <img className="avatar" src={user.picture} alt="" referrerPolicy="no-referrer" />
+  ) : (
+    <span className="avatar">{(user.name || user.email || '?')[0].toUpperCase()}</span>
+  )
 
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark">◷</span>
+          <span className="brand-mark">
+            <IconBolt />
+          </span>
           <span className="brand-name">Revenue Tracker</span>
         </div>
-        <nav>
-          <button className={view === 'entry' ? 'nav on' : 'nav'} onClick={() => setView('entry')}>
-            Daily entry
-          </button>
-          <button className={view === 'report' ? 'nav on' : 'nav'} onClick={() => setView('report')}>
-            Report
-          </button>
-          <button className={view === 'rates' ? 'nav on' : 'nav'} onClick={() => setView('rates')}>
-            Rates
-            {ratesMissing && <span className="dot" title="Set your rates" />}
-          </button>
+
+        <nav className="side-nav" aria-label="Main">
+          {VIEWS.map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              className={'nav' + (view === id ? ' on' : '')}
+              aria-current={view === id ? 'page' : undefined}
+              onClick={() => setView(id)}
+            >
+              <Icon />
+              <span>{label}</span>
+              {id === 'rates' && rateMissing && <span className="dot" title="Set your KM rate" />}
+            </button>
+          ))}
         </nav>
+
         <div className="sidebar-foot">
           <div className="rate-chip">
             <span>KM rate</span>
-            <b>{rates.km_rate || 0}</b>
+            <b>{settings ? plain(kmRate) : '…'}</b>
           </div>
-          <div className="rate-chip">
-            <span>E rate</span>
-            <b>{rates.e_rate || 0}</b>
+          <div className="user">
+            {avatar}
+            <div className="user-text">
+              <b>{user.name || 'Signed in'}</b>
+              <span>{user.email}</span>
+            </div>
+            <button className="icon-btn on-dark" title="Sign out" aria-label="Sign out" onClick={() => signOut()}>
+              <IconLogout />
+            </button>
           </div>
-          <button className="link" onClick={() => supabase.auth.signOut()}>
-            Sign out
-          </button>
         </div>
       </aside>
 
+      {/* Mobile top bar */}
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark">
+            <IconBolt />
+          </span>
+          <span className="brand-name">Revenue Tracker</span>
+        </div>
+        <div className="topbar-right">
+          {avatar}
+          <button className="icon-btn" title="Sign out" aria-label="Sign out" onClick={() => signOut()}>
+            <IconLogout />
+          </button>
+        </div>
+      </header>
+
       <main className="main">
-        {ratesMissing && view !== 'rates' && (
+        {rateMissing && view !== 'rates' && (
           <div className="banner">
-            Set your KM and E-meter rates first so expenses calculate correctly.{' '}
-            <button className="link" onClick={() => setView('rates')}>
-              Set rates
+            <span>Set your KM rate so battery expense is calculated.</span>
+            <button className="btn link" onClick={() => setView('rates')}>
+              Set KM rate
             </button>
           </div>
         )}
-        {view === 'entry' && <Entry rates={rates} />}
-        {view === 'report' && <Report rates={rates} />}
-        {view === 'rates' && <Rates rates={rates} onSaved={loadRates} />}
+        {view === 'entry' && <Entry key={openDate || 'today'} kmRate={kmRate} initialDate={openDate} />}
+        {view === 'report' && <Report kmRate={kmRate} onOpenDay={openDay} />}
+        {view === 'rates' && <Rates settings={settings} onSaved={setSettings} />}
       </main>
+
+      {/* Mobile bottom tabs */}
+      <nav className="tabbar" aria-label="Main">
+        {VIEWS.map(({ id, short, Icon }) => (
+          <button
+            key={id}
+            className={'tab' + (view === id ? ' on' : '')}
+            aria-current={view === id ? 'page' : undefined}
+            onClick={() => setView(id)}
+          >
+            <Icon />
+            <span>{short}</span>
+            {id === 'rates' && rateMissing && <span className="dot" />}
+          </button>
+        ))}
+      </nav>
+
+      {reauth && <SignIn overlay onCredential={handleCredential} onCancel={() => signOut()} />}
     </div>
   )
 }
